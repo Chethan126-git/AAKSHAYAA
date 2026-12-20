@@ -1,0 +1,6 @@
+{
+  "name": "AAKSHAYAA",
+  "description": "Surplus Food. Meaningful Impact. Cloud-based food redistribution platform connecting donors, NGOs, and volunteers through intelligent weighted matching.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

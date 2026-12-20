@@ -1,0 +1,462 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  AAKSHAYAA - Intelligent Food Redistribution & Community Support Platform.
+  Provisions Cognito, DynamoDB tables, S3 bucket, SNS notifications topic,
+  EventBridge deadline monitoring schedule, API Gateway, and Lambda handlers.
+
+Globals:
+  Function:
+    Runtime: nodejs20.x
+    Timeout: 20
+    MemorySize: 256
+    Environment:
+      Variables:
+        DYNAMODB_TABLE_USERS: !Ref UsersTable
+        DYNAMODB_TABLE_DONATIONS: !Ref DonationsTable
+        DYNAMODB_TABLE_REQUESTS: !Ref RequestsTable
+        DYNAMODB_TABLE_ALLOCATIONS: !Ref AllocationsTable
+        DYNAMODB_TABLE_DELIVERIES: !Ref DeliveriesTable
+        DYNAMODB_TABLE_NOTIFICATIONS: !Ref NotificationsTable
+        DYNAMODB_TABLE_COMPLAINTS: !Ref ComplaintsTable
+        S3_BUCKET_NAME: !Ref MediaBucket
+        SNS_TOPIC_ARN: !Ref NotificationsTopic
+        COGNITO_USER_POOL_ID: !Ref AakshayaaUserPool
+        EVENTBRIDGE_BUS_NAME: default
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: prod
+    AllowedValues: [dev, staging, prod]
+  AllowedOrigin:
+    Type: String
+    Default: https://main.amplifyapp.com
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # Amazon Cognito — Identity & Role-Based Groups
+  # ---------------------------------------------------------------------------
+  AakshayaaUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub aakshayaa-users-${EnvironmentName}
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireUppercase: true
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+      Schema:
+        - Name: role
+          AttributeDataType: String
+          Mutable: false
+        - Name: organizationName
+          AttributeDataType: String
+          Mutable: true
+
+  AakshayaaUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub aakshayaa-web-${EnvironmentName}
+      UserPoolId: !Ref AakshayaaUserPool
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+        - ALLOW_USER_SRP_AUTH
+
+  DonorGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: DONOR
+      UserPoolId: !Ref AakshayaaUserPool
+      Precedence: 10
+
+  RecipientGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: RECIPIENT
+      UserPoolId: !Ref AakshayaaUserPool
+      Precedence: 10
+
+  VolunteerGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: VOLUNTEER
+      UserPoolId: !Ref AakshayaaUserPool
+      Precedence: 10
+
+  AdminGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: ADMIN
+      UserPoolId: !Ref AakshayaaUserPool
+      Precedence: 1
+
+  # ---------------------------------------------------------------------------
+  # Amazon DynamoDB — Persistent NoSQL Data Layer
+  # ---------------------------------------------------------------------------
+  UsersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub aakshayaa-users-${EnvironmentName}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: email
+          AttributeType: S
+        - AttributeName: role
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: EmailIndex
+          KeySchema:
+            - AttributeName: email
+              KeyType: HASH
+          Projection: { ProjectionType: ALL }
+        - IndexName: RoleIndex
+          KeySchema:
+            - AttributeName: role
+              KeyType: HASH
+          Projection: { ProjectionType: ALL }
+
+  DonationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub aakshayaa-donations-${EnvironmentName}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: safeConsumptionDeadline
+          AttributeType: S
+        - AttributeName: donorId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: StatusDeadlineIndex
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: safeConsumptionDeadline
+              KeyType: RANGE
+          Projection: { ProjectionType: ALL }
+        - IndexName: DonorIndex
+          KeySchema:
+            - AttributeName: donorId
+              KeyType: HASH
+          Projection: { ProjectionType: ALL }
+
+  RequestsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub aakshayaa-requests-${EnvironmentName}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: recipientId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: RecipientIndex
+          KeySchema:
+            - AttributeName: recipientId
+              KeyType: HASH
+          Projection: { ProjectionType: ALL }
+
+  AllocationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub aakshayaa-allocations-${EnvironmentName}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: donationId
+          AttributeType: S
+        - AttributeName: recipientId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: DonationIndex
+          KeySchema:
+            - AttributeName: donationId
+              KeyType: HASH
+          Projection: { ProjectionType: ALL }
+        - IndexName: RecipientIndex
+          KeySchema:
+            - AttributeName: recipientId
+              KeyType: HASH
+          Projection: { ProjectionType: ALL }
+
+  DeliveriesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub aakshayaa-deliveries-${EnvironmentName}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: volunteerId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: StatusIndex
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+          Projection: { ProjectionType: ALL }
+        - IndexName: VolunteerIndex
+          KeySchema:
+            - AttributeName: volunteerId
+              KeyType: HASH
+          Projection: { ProjectionType: ALL }
+
+  NotificationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub aakshayaa-notifications-${EnvironmentName}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: createdAt
+          KeyType: RANGE
+
+  ComplaintsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub aakshayaa-complaints-${EnvironmentName}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+
+  # ---------------------------------------------------------------------------
+  # Amazon S3 — Food Photos & Verification Documents
+  # ---------------------------------------------------------------------------
+  MediaBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub aakshayaa-media-${AWS::AccountId}-${EnvironmentName}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      CorsConfiguration:
+        CorsRules:
+          - AllowedMethods: [GET, PUT, HEAD]
+            AllowedOrigins: [!Ref AllowedOrigin]
+            AllowedHeaders: ['*']
+            MaxAge: 3600
+
+  # ---------------------------------------------------------------------------
+  # Amazon SNS — Event & Food Safety Notifications
+  # ---------------------------------------------------------------------------
+  NotificationsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub aakshayaa-notifications-${EnvironmentName}
+
+  # ---------------------------------------------------------------------------
+  # Amazon API Gateway (HTTP API) with Cognito JWT Authorizer
+  # ---------------------------------------------------------------------------
+  AakshayaaApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: !Ref EnvironmentName
+      Cors:
+        AllowMethods: "'GET,POST,PUT,DELETE,OPTIONS'"
+        AllowHeaders: "'Content-Type,Authorization'"
+        AllowOrigin: !Sub "'${AllowedOrigin}'"
+      Auth:
+        Authorizers:
+          CognitoAuthorizer:
+            UserPoolArn: !GetAtt AakshayaaUserPool.Arn
+
+  # ---------------------------------------------------------------------------
+  # AWS Lambda Functions (9 Domain Microservices)
+  # ---------------------------------------------------------------------------
+  AuthFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub aakshayaa-auth-${EnvironmentName}
+      CodeUri: ../dist-lambda/
+      Handler: handlers/auth.handler
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref UsersTable }
+        - Statement:
+            - Effect: Allow
+              Action: [cognito-idp:AdminAddUserToGroup, cognito-idp:AdminGetUser]
+              Resource: !GetAtt AakshayaaUserPool.Arn
+      Events:
+        Register: { Type: Api, Properties: { RestApiId: !Ref AakshayaaApi, Path: /auth/register, Method: post } }
+        Login: { Type: Api, Properties: { RestApiId: !Ref AakshayaaApi, Path: /auth/login, Method: post } }
+
+  DonationsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub aakshayaa-donations-${EnvironmentName}
+      CodeUri: ../dist-lambda/
+      Handler: handlers/donations.handler
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref DonationsTable }
+        - S3WritePolicy: { BucketName: !Ref MediaBucket }
+        - SNSPublishMessagePolicy: { TopicName: !GetAtt NotificationsTopic.TopicName }
+      Events:
+        List: { Type: Api, Properties: { RestApiId: !Ref AakshayaaApi, Path: /donations, Method: get } }
+        Create: { Type: Api, Properties: { RestApiId: !Ref AakshayaaApi, Path: /donations, Method: post } }
+        GetById: { Type: Api, Properties: { RestApiId: !Ref AakshayaaApi, Path: /donations/{id}, Method: get } }
+        Update: { Type: Api, Properties: { RestApiId: !Ref AakshayaaApi, Path: /donations/{id}, Method: put } }
+        Delete: { Type: Api, Properties: { RestApiId: !Ref AakshayaaApi, Path: /donations/{id}, Method: delete } }
+
+  MatchingFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub aakshayaa-matching-${EnvironmentName}
+      CodeUri: ../dist-lambda/
+      Handler: handlers/matching.handler
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref DonationsTable }
+        - DynamoDBReadPolicy: { TableName: !Ref RequestsTable }
+      Events:
+        MatchDonation: { Type: Api, Properties: { RestApiId: !Ref AakshayaaApi, Path: /matching/{donationId}, Method: get } }
+        MatchRequest: { Type: Api, Properties: { RestApiId: !Ref AakshayaaApi, Path: /matching/requests/{requestId}, Method: get } }
+
+  AllocationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub aakshayaa-allocations-${EnvironmentName}
+      CodeUri: ../dist-lambda/
+      Handler: handlers/allocations.handler
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref DonationsTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref RequestsTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref AllocationsTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref DeliveriesTable }
+        - SNSPublishMessagePolicy: { TopicName: !GetAtt NotificationsTopic.TopicName }
+      Events:
+        Create: { Type: Api, Properties: { RestApiId: !Ref AakshayaaApi, Path: /allocations, Method: post } }
+        List: { Type: Api, Properties: { RestApiId: !Ref AakshayaaApi, Path: /allocations, Method: get } }
+        Update: { Type: Api, Properties: { RestApiId: !Ref AakshayaaApi, Path: /allocations/{id}, Method: put } }
+
+  VolunteerDispatchFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub aakshayaa-volunteers-${EnvironmentName}
+      CodeUri: ../dist-lambda/
+      Handler: handlers/volunteers.handler
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref DeliveriesTable }
+        - DynamoDBReadPolicy: { TableName: !Ref UsersTable }
+        - SNSPublishMessagePolicy: { TopicName: !GetAtt NotificationsTopic.TopicName }
+      Events:
+        Tasks: { Type: Api, Properties: { RestApiId: !Ref AakshayaaApi, Path: /volunteers/tasks, Method: get } }
+        Assign: { Type: Api, Properties: { RestApiId: !Ref AakshayaaApi, Path: /volunteers/assignments, Method: post } }
+        UpdateTask: { Type: Api, Properties: { RestApiId: !Ref AakshayaaApi, Path: /volunteers/assignments/{id}, Method: put } }
+
+  DeliveriesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub aakshayaa-deliveries-${EnvironmentName}
+      CodeUri: ../dist-lambda/
+      Handler: handlers/deliveries.handler
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref DeliveriesTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref DonationsTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref AllocationsTable }
+        - SNSPublishMessagePolicy: { TopicName: !GetAtt NotificationsTopic.TopicName }
+      Events:
+        List: { Type: Api, Properties: { RestApiId: !Ref AakshayaaApi, Path: /deliveries, Method: get } }
+        Status: { Type: Api, Properties: { RestApiId: !Ref AakshayaaApi, Path: /deliveries/{id}/status, Method: put } }
+        Confirm: { Type: Api, Properties: { RestApiId: !Ref AakshayaaApi, Path: /deliveries/{id}/confirm, Method: post } }
+
+  # EventBridge Scheduled Food Safety Deadline Monitor
+  DeadlineMonitorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub aakshayaa-deadline-monitor-${EnvironmentName}
+      CodeUri: ../dist-lambda/
+      Handler: handlers/deadlineMonitor.handler
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref DonationsTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref NotificationsTable }
+        - SNSPublishMessagePolicy: { TopicName: !GetAtt NotificationsTopic.TopicName }
+      Events:
+        ScheduledSafetyCheck:
+          Type: Schedule
+          Properties:
+            Schedule: rate(10 minutes)
+            Description: Monitors approaching safe consumption deadlines and expires overdue food lots.
+            Enabled: true
+
+  AnalyticsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub aakshayaa-analytics-${EnvironmentName}
+      CodeUri: ../dist-lambda/
+      Handler: handlers/analytics.handler
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref UsersTable }
+        - DynamoDBReadPolicy: { TableName: !Ref DonationsTable }
+        - DynamoDBReadPolicy: { TableName: !Ref AllocationsTable }
+        - DynamoDBReadPolicy: { TableName: !Ref DeliveriesTable }
+      Events:
+        AdminAnalytics: { Type: Api, Properties: { RestApiId: !Ref AakshayaaApi, Path: /admin/analytics, Method: get } }
+        PublicImpact: { Type: Api, Properties: { RestApiId: !Ref AakshayaaApi, Path: /impact, Method: get } }
+
+  ValidationAndS3Function:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub aakshayaa-uploads-${EnvironmentName}
+      CodeUri: ../dist-lambda/
+      Handler: handlers/uploads.handler
+      Policies:
+        - S3WritePolicy: { BucketName: !Ref MediaBucket }
+      Events:
+        Presign: { Type: Api, Properties: { RestApiId: !Ref AakshayaaApi, Path: /uploads/presign, Method: post } }
+
+Outputs:
+  ApiEndpoint:
+    Value: !Sub https://${AakshayaaApi}.execute-api.${AWS::Region}.amazonaws.com/${EnvironmentName}
+  CognitoUserPoolId:
+    Value: !Ref AakshayaaUserPool
+  CognitoClientId:
+    Value: !Ref AakshayaaUserPoolClient
+  MediaBucketName:
+    Value: !Ref MediaBucket
+  NotificationsTopicArn:
+    Value: !Ref NotificationsTopic
